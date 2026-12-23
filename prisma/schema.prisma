@@ -1,0 +1,153 @@
+// Temple Stories database schema.
+// Visitors are anonymous: no names, phone numbers, IP addresses or locations are stored.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url       = env("DATABASE_URL") // app connection (Neon: the pooled "-pooler" address)
+  directUrl = env("DIRECT_URL") // migrations (Neon: the direct address). Locally, same as DATABASE_URL.
+}
+
+enum TempleStatus {
+  VISIBLE
+  HIDDEN
+}
+
+enum ReviewStatus {
+  NEEDS_REVIEW
+  APPROVED
+}
+
+/// How a visitor answers a feedback question.
+enum QuestionType {
+  SINGLE  // choose one option (e.g. Yes / Not yet)
+  MULTI   // choose one or more options; "exclusive" options (e.g. "No") clear the others
+  STARS   // 1–5 stars
+  SMILEYS // 5 smiley faces, 1 (very poor) – 5 (excellent)
+  TEXT    // written comment and/or voice note
+}
+
+enum AdminRole {
+  ADMIN  // can do everything, including approving content
+  EDITOR // can edit content; cannot approve it
+}
+
+model Temple {
+  id              String       @id @default(cuid())
+  slug            String       @unique
+  nameEn          String       @map("name_en")
+  nameTe          String       @map("name_te")
+  logoUrl         String?      @map("logo_url")
+  linesEn         String[]     @map("lines_en")
+  linesTe         String[]     @map("lines_te")
+  videoId         String       @map("video_id")
+  intervalSeconds Int          @default(30) @map("interval_seconds") // when the feedback form pops up (seconds of video)
+  status          TempleStatus @default(VISIBLE)
+  reviewStatus    ReviewStatus @default(NEEDS_REVIEW) @map("review_status")
+  sortOrder       Int          @default(0) @map("sort_order")
+  createdAt       DateTime     @default(now()) @map("created_at")
+  updatedAt       DateTime     @updatedAt @map("updated_at")
+
+  questions Question[]
+  sessions  Session[]
+
+  @@map("temples")
+}
+
+model Question {
+  id               String       @id @default(cuid())
+  templeId         String       @map("temple_id")
+  type             QuestionType @default(SINGLE)
+  required         Boolean      @default(false)
+  textEn           String       @map("text_en")
+  textTe           String       @map("text_te")
+  optionsEn        String[]     @map("options_en") // SINGLE and MULTI only
+  optionsTe        String[]     @map("options_te")
+  exclusiveOptions Int[]        @default([]) @map("exclusive_options") // MULTI: options that cannot be combined (e.g. "No")
+  videoTime        Int?         @map("video_time") // optional: ask at the first pause at or after this second
+  sortOrder        Int          @default(0) @map("sort_order")
+  createdAt        DateTime     @default(now()) @map("created_at")
+  updatedAt        DateTime     @updatedAt @map("updated_at")
+
+  temple  Temple   @relation(fields: [templeId], references: [id], onDelete: Cascade)
+  answers Answer[]
+
+  @@index([templeId, sortOrder])
+  @@map("questions")
+}
+
+model Session {
+  id             String    @id @default(uuid()) @db.Uuid
+  templeId       String    @map("temple_id")
+  startedAt      DateTime  @default(now()) @map("started_at") // page opened (a "scan")
+  videoStartedAt DateTime? @map("video_started_at")
+  finishedAt     DateTime? @map("finished_at") // video watched to the end
+  language       String    @db.VarChar(2)
+
+  temple     Temple      @relation(fields: [templeId], references: [id], onDelete: Cascade)
+  answers    Answer[]
+  voiceNotes VoiceNote[]
+
+  @@index([templeId, startedAt])
+  @@map("sessions")
+}
+
+/// One visitor's answer to one feedback question (one row per question per visit).
+model Answer {
+  id           String   @id @default(cuid())
+  sessionId    String   @map("session_id") @db.Uuid
+  questionId   String   @map("question_id")
+  skipped      Boolean  @default(false)
+  choices      Int[]    @default([]) // SINGLE / MULTI: chosen option indexes
+  rating       Int? // STARS / SMILEYS: 1–5
+  textValue    String?  @map("text_value") // TEXT: written comment
+  voiceNoteId  String?  @unique @map("voice_note_id") // TEXT: recorded voice note
+  answeredAt   DateTime @default(now()) @map("answered_at")
+
+  session   Session    @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  question  Question   @relation(fields: [questionId], references: [id], onDelete: Cascade)
+  voiceNote VoiceNote? @relation(fields: [voiceNoteId], references: [id], onDelete: SetNull)
+
+  @@unique([sessionId, questionId])
+  @@index([questionId])
+  @@map("answers")
+}
+
+/// Voice notes recorded by visitors. Only admins can listen to them.
+model VoiceNote {
+  id        String   @id @default(cuid())
+  sessionId String   @map("session_id") @db.Uuid
+  mime      String
+  data      Bytes
+  createdAt DateTime @default(now()) @map("created_at")
+
+  session Session @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  answer  Answer?
+
+  @@index([sessionId])
+  @@map("voice_notes")
+}
+
+model Admin {
+  id           String    @id @default(cuid())
+  email        String    @unique
+  passwordHash String    @map("password_hash")
+  role         AdminRole @default(ADMIN)
+  createdAt    DateTime  @default(now()) @map("created_at")
+
+  @@map("admins")
+}
+
+// Uploaded temple logos, stored in the database so the app runs on any host
+// (including serverless hosts without a writable disk).
+model Asset {
+  id        String   @id @default(cuid())
+  mime      String
+  data      Bytes
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@map("assets")
+}
